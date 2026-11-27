@@ -1,0 +1,54 @@
+name: 12 Backfill
+# 過去分を新しい月から順に取る（1秒1件）。期間は .github/backfill.json。
+# 1回 5時間半で区切って月ごとに push し、残りがあれば自分をもう一度起動する。取得済みの日は飛ばす。
+on:
+  push:
+    branches: [main]
+    paths: [".github/backfill.json"]
+  workflow_dispatch:
+concurrency:
+  group: ar-writer
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+env:
+  AR_DATA_DIR: ${{ github.workspace }}/ardata
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: momokuomomo-crypto/ar-data
+          token: ${{ secrets.AR_DATA_TOKEN }}
+          path: ardata
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r scripts/requirements.txt
+      - name: Backfill
+        run: |
+          git -C ardata config user.name "github-actions[bot]"
+          git -C ardata config user.email "github-actions[bot]@users.noreply.github.com"
+          FROM=$(python -c "import json;print(json.load(open('.github/backfill.json'))['from'])")
+          TO=$(python -c "import json;print(json.load(open('.github/backfill.json'))['to'])")
+          python scripts/main.py collect --from "$FROM" --to "$TO" --budget-min 320 --push
+      - name: Parse and report
+        run: |
+          python scripts/main.py parse
+          python scripts/main.py report
+          cd ardata
+          git add data
+          git diff --cached --quiet || git commit -m "data: CSV・集計を更新"
+          git pull --rebase origin main && git push origin HEAD:main
+      - name: Continue if not finished
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(cat collect_status.txt 2>/dev/null)" = "partial" ]; then
+            gh workflow run 12_backfill.yml --ref main
+          fi

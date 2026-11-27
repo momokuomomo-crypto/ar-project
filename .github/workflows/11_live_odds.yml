@@ -1,0 +1,41 @@
+name: 11 Live odds
+# 締切前オッズの記録。開催時間帯（日本時間 9:30〜翌0:30）を3つの枠に分けて回す。
+# 各枠は最大5時間ループし、締切 30/15/10/5/3/1 分前のオッズを保存して30分ごとに push する。
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 9:30 JST
+    - cron: "30 5 * * *"   # 14:30 JST
+    - cron: "30 10 * * *"  # 19:30 JST
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "ループする分数"
+        required: false
+        default: "300"
+concurrency:
+  group: ar-live
+  cancel-in-progress: false
+permissions:
+  contents: write
+env:
+  AR_DATA_DIR: ${{ github.workspace }}/ardata
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: momokuomomo-crypto/ar-data
+          token: ${{ secrets.AR_DATA_TOKEN }}
+          path: ardata
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r scripts/requirements.txt
+      - name: Record odds
+        run: |
+          git -C ardata config user.name "github-actions[bot]"
+          git -C ardata config user.email "github-actions[bot]@users.noreply.github.com"
+          python scripts/main.py live --minutes "${{ github.event.inputs.minutes || '295' }}" --push

@@ -1,0 +1,42 @@
+name: 10 Daily collect
+# 毎朝 6:00 JST に直近30日分の開催のうち未取得・取得失敗の日を取り直しを取り、CSV と集計を作り直して push する。
+on:
+  schedule:
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+concurrency:
+  group: ar-writer
+  cancel-in-progress: false
+permissions:
+  contents: write
+env:
+  AR_DATA_DIR: ${{ github.workspace }}/ardata
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: momokuomomo-crypto/ar-data
+          token: ${{ secrets.AR_DATA_TOKEN }}
+          path: ardata
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r scripts/requirements.txt
+      - name: Collect, parse, report
+        run: |
+          git -C ardata config user.name "github-actions[bot]"
+          git -C ardata config user.email "github-actions[bot]@users.noreply.github.com"
+          python scripts/main.py collect --push
+          python scripts/main.py parse
+          python scripts/main.py report
+          cd ardata
+          git add data
+          git diff --cached --quiet || git commit -m "data: CSV・集計を更新"
+          git pull --rebase origin main && git push origin HEAD:main
+      - name: Check live odds gaps (yesterday)
+        run: |
+          if [ -d ardata/data/odds_live ]; then python scripts/main.py check-live; fi

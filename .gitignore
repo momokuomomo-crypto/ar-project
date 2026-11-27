@@ -1,0 +1,5 @@
+collect_status.txt
+__pycache__/
+*.tmp
+data/
+ardata/
