@@ -41,15 +41,20 @@ class Client:
 
     def post(self, endpoint, place_code, race_date, race_no, retries=3):
         """endpoint: RaceResult / Odds / Program / OtherRaceInfo"""
+        return self.post_json(endpoint, {"placeCode": place_code, "raceDate": race_date, "raceNo": race_no},
+                              f"{BASE}/race_info/{endpoint}/{PLACES.get(place_code,'kawaguchi')}/{race_date}_{race_no}",
+                              retries)
+
+    def post_json(self, endpoint, payload, referer=None, retries=3):
         for attempt in range(retries):
             if not self._ready:
                 self._init_session()
             self._wait()
             r = self.s.post(
                 f"{BASE}/race_info/{endpoint}",
-                json={"placeCode": place_code, "raceDate": race_date, "raceNo": race_no},
+                json=payload,
                 headers={"X-XSRF-TOKEN": self._xsrf(), "X-Requested-With": "XMLHttpRequest",
-                         "Referer": f"{BASE}/race_info/{endpoint}/{PLACES.get(place_code,'kawaguchi')}/{race_date}_{race_no}"},
+                         "Referer": referer or f"{BASE}/race_info/SearchPlayer/Name"},
                 timeout=30,
             )
             if r.status_code == 419:  # CSRF 切れ → セッション取り直し
@@ -60,4 +65,4 @@ class Client:
                 continue
             r.raise_for_status()
             return r.json()
-        raise RuntimeError(f"{endpoint} {place_code} {race_date} {race_no}: 取得失敗 status={r.status_code}")
+        raise RuntimeError(f"{endpoint} {payload}: 取得失敗 status={r.status_code}")

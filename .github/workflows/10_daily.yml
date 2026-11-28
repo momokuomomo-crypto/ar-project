@@ -32,6 +32,7 @@ jobs:
           git -C ardata config user.email "github-actions[bot]@users.noreply.github.com"
           python scripts/main.py collect --push
           python scripts/main.py parse
+          python scripts/main.py profiles || echo "プロフィール取得に失敗（次回やり直し）"
           python scripts/main.py report
           cd ardata
           git add data
