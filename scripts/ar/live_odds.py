@@ -28,14 +28,16 @@ def live_path(date, place_code):
     return LIVE / date[:4] / date[5:7] / f"{date}_{place_code}.jsonl.gz"
 
 
-def todays_races(client, today):
-    """今日の開催の (placeCode, raceNo) → 締切時刻"""
+def todays_races(client, today, infos=None):
+    """今日の開催の (placeCode, raceNo) → 締切時刻。infos を渡すと OtherRaceInfo を入れて返す"""
     out = {}
     for pc, d, n in held_days(client, today.strftime("%Y-%m")):
         if d != today.isoformat():
             continue
         for no in range(1, n + 1):
             info = (client.post("OtherRaceInfo", pc, d, no).get("body") or {})
+            if infos is not None:
+                infos[(pc, no)] = info
             t = info.get("telvoteTime")
             if t:
                 hh, mm = map(int, t.split(":"))
@@ -55,22 +57,68 @@ def snapshot(client, pc, date, no, window, close):
         f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+WET = {1: "湿", 5: "斑"}
+WATCH = DATA / "watch.json"  # {"players": [{"code": "1908", "name": "岡部 聡", "when": "wet"}]}
+
+
+def watch_alerts(client, today, closes, infos, programs, sent):
+    """注目選手が湿・斑走路（または雨）のレースに出るとき data/alerts/YYYY-MM-DD.jsonl に書く"""
+    if not WATCH.exists():
+        return 0
+    players = {p["code"]: p for p in json.loads(WATCH.read_text(encoding="utf-8")).get("players", [])}
+    n = 0
+    for (pc, no), close in sorted(closes.items(), key=lambda x: x[1]):
+        if close < now_jst():
+            continue
+        info = infos.get((pc, no)) or {}
+        code = info.get("situationCode")
+        wet = code in WET or "雨" in (info.get("weather") or "")
+        if not wet:
+            continue
+        if (pc, no) not in programs:
+            programs[(pc, no)] = (client.post("Program", pc, today.isoformat(), no).get("body") or {}).get("playerList") or []
+        for pl in programs[(pc, no)]:
+            c = str(pl.get("playerCode"))
+            if c not in players or (today, pc, no, c) in sent or pl.get("absent"):
+                continue
+            rec = {"date": today.isoformat(), "placeCode": pc, "placeName": info.get("placeName"), "raceNo": no,
+                   "close": close.strftime("%H:%M"), "player": players[c].get("name") or pl.get("playerName"),
+                   "playerCode": c, "carNo": pl.get("carNo"), "handicap": pl.get("handicap"),
+                   "track": WET.get(code, "良"), "weather": info.get("weather"),
+                   "notedAt": now_jst().isoformat(timespec="seconds")}
+            path = DATA / "alerts" / f"{today.isoformat()}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            print("注目:", rec, flush=True)
+            sent.add((today, pc, no, c))
+            n += 1
+    return n
+
+
 def run(minutes, push=False, commit_every_min=30):
     client = Client(interval=1.0)
     end = time.time() + minutes * 60
     today = now_jst().date()
     closes, refreshed = {}, 0.0
     taken = set()
+    infos, programs, sent = {}, {}, set()
     last_commit = time.time()
     while time.time() < end:
         if now_jst().date() != today:
             today = now_jst().date()
             closes, refreshed, taken = {}, 0.0, set()
+            infos, programs = {}, {}
         if time.time() - refreshed > 600:  # 締切時刻の変更に備えて10分ごとに取り直す
             try:
-                closes = todays_races(client, today)
+                closes = todays_races(client, today, infos)
             except Exception as e:
                 print(f"日程の取得に失敗: {e}", flush=True)
+            try:
+                if watch_alerts(client, today, closes, infos, programs, sent) and push:
+                    git_commit_push("data: 注目選手のお知らせ")
+            except Exception as e:
+                print(f"注目選手の確認に失敗: {e}", flush=True)
             refreshed = time.time()
             if not closes:
                 print("本日の開催なし（または終了）", flush=True)
