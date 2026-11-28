@@ -91,10 +91,8 @@ def run(minutes, push=False, commit_every_min=30):
         if push and time.time() - last_commit > commit_every_min * 60:
             git_commit_push("data: 締切前オッズを記録")
             last_commit = time.time()
-        if closes and all((c - now_jst()).total_seconds() < -60 for c in closes.values()):
-            print("本日の全レース締切済み", flush=True)
-            break
-        time.sleep(20)
+        idle = not closes or all((c - now_jst()).total_seconds() < -60 for c in closes.values())
+        time.sleep(60 if idle else 20)
     if push:
         git_commit_push("data: 締切前オッズを記録")
 
