@@ -15,8 +15,10 @@ WET = {1, 5}
 
 
 def load():
-    e = pd.concat([pd.read_csv(f, dtype={"player_code": str}) for f in sorted(glob.glob(str(DATA / "csv" / "entries_*.csv")))])
+    e = pd.concat([pd.read_csv(f, dtype={"player_code": str}, low_memory=False) for f in sorted(glob.glob(str(DATA / "csv" / "entries_*.csv")))])
     e = e[e.absent != 1].copy()
+    for c in ["trial_time", "win_odds", "handicap", "race_time", "st", "track_code"]:
+        e[c] = pd.to_numeric(e[c], errors="coerce")
     e["o"] = pd.to_numeric(e["order"], errors="coerce")
     e["win"] = (e.o == 1).astype(int)
     e["top2"] = (e.o <= 2).astype(int)
