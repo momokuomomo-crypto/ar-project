@@ -84,6 +84,22 @@ def test_a(e):
         s = stat(m[mask])
         L.append(f"- {name}: {fmt(s)}")
         led.append(("A", f"5分前→1分前 {name}", s))
+    # moto の仮説: 急落するのは「前人気は無かったが試走が良い／天気が合う」選手では？
+    early = m[30].fillna(m.get(15)).fillna(m.get(10)) if 30 in m else m[5]
+    m["pre_pop"] = early.groupby(m.race_id).rank(method="min")
+    rain_fit = (m.wet == 1) & (m.r8_wet_top2 >= 0.4)
+    drop = m.r51 <= 0.8
+    L += ["", "**急落の中身（moto の仮説: 前人気は無いが試走が良い・天気が合う選手を拾っている？）**", "",
+          "| 条件 | 20%以上下がった選手 | 参考: 下がらなかった選手 |", "|---|---|---|"]
+    for name, mask in [("試走1〜3位", m.trial_rank <= 3), ("試走4位以下", m.trial_rank > 3),
+                       ("良走路", m.wet == 0), ("湿・斑走路", m.wet == 1),
+                       ("湿・斑で直近の雨2連対率40%以上（雨が合う）", rain_fit),
+                       ("前人気4番手以下（締切30分前）", m.pre_pop >= 4),
+                       ("前人気4番手以下 かつ 試走1〜3位", (m.pre_pop >= 4) & (m.trial_rank <= 3)),
+                       ("前人気4番手以下 かつ 試走4位以下", (m.pre_pop >= 4) & (m.trial_rank > 3))]:
+        s1, s0 = stat(m[drop & mask]), stat(m[~drop & mask])
+        L.append(f"| {name} | {fmt(s1)} | {fmt(s0)} |")
+        led.append(("A2", f"急落 {name}", s1))
     L += ["", "**参考: 1分前→確定オッズの動き**（買う時点では分からない。最後の1分にどれだけ票が動くかの目安）", ""]
     for name, mask in [("20%以上下がった", m.r1f <= 0.8), ("ほぼ変わらず", (m.r1f > 0.95) & (m.r1f < 1.05)), ("20%以上上がった", m.r1f >= 1.2)]:
         L.append(f"- {name}: {fmt(stat(m[mask]))}")
