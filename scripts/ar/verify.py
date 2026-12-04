@@ -1,6 +1,6 @@
 """ネットで集めた仮説の検証（回を重ねて積み上げる）。
 
-  A. 締切直前のオッズ急落: 締切5分前→1分前に単勝オッズが下がった選手の回収率（払戻は確定オッズ）
+  A. 締切直前のオッズ急落: 締切5分前→1分前（実際に買える 8分前→3分前、代用の10分前→3分前も）に単勝オッズが下がった選手の回収率（払戻は確定オッズ）
   B. 場ごとの雨走路のクセ: 湿・斑走路で 軽ハン／地元／1周目先頭／追い上げ が場ごとにどう効くか
 
 実行するたびに data/verify/ に
@@ -60,32 +60,33 @@ def live_win_odds():
     return d.pivot_table(index=["date", "place_code", "race_no", "car_no"], columns="window", values="odds").reset_index()
 
 
-def test_a(e):
+def test_a(e, a=5, b=1):
+    """締切 a 分前 → b 分前 の単勝オッズの動き別の回収率。b は実際に買える時刻に合わせる（買うのに約3分かかる）"""
     lv = live_win_odds()
-    if lv.empty or 5 not in lv or 1 not in lv:
-        return ["締切前オッズがまだありません"], []
+    if lv.empty or a not in lv or b not in lv:
+        return [f"締切{a}分前と{b}分前の両方の記録がまだありません"], []
     m = e.merge(lv, on=["date", "place_code", "race_no", "car_no"], how="inner")
-    m = m[m.win_odds.notna() & m[5].notna() & m[1].notna()].copy()
-    m["r51"] = m[1] / m[5]
-    m["r1f"] = m.win_odds / m[1]
+    m = m[m.win_odds.notna() & m[a].notna() & m[b].notna()].copy()
+    m["r51"] = m[b] / m[a]
+    m["r1f"] = m.win_odds / m[b]
     races = m.race_id.nunique()
-    L = [f"対象: {m.date.min()}〜{m.date.max()}、{races}レース・{len(m)}人（締切5分前と1分前の両方が記録できたもの）", ""]
+    L = [f"対象: {m.date.min()}〜{m.date.max()}、{races}レース・{len(m)}人（締切{a}分前と{b}分前の両方が記録できたもの）", ""]
     L.append(f"- 全員を単勝で買った場合: {fmt(stat(m))}")
-    L += ["", "**締切5分前→1分前の単勝オッズの動き**（買う時点で分かる）", ""]
+    L += ["", f"**締切{a}分前→{b}分前の単勝オッズの動き**（買う時点で分かる）", ""]
     groups = [("20%以上下がった", m.r51 <= 0.8), ("5〜20%下がった", (m.r51 > 0.8) & (m.r51 <= 0.95)),
               ("ほぼ変わらず", (m.r51 > 0.95) & (m.r51 < 1.05)), ("5%以上上がった", m.r51 >= 1.05)]
     led = []
     for name, mask in groups:
         s = stat(m[mask])
         L.append(f"- {name}: {fmt(s)}")
-        led.append(("A", f"5分前→1分前 {name}", s))
-    for name, mask in [("20%以上下がった かつ 1分前で10倍未満", (m.r51 <= 0.8) & (m[1] < 10)),
-                       ("20%以上下がった かつ 1分前で10倍以上", (m.r51 <= 0.8) & (m[1] >= 10))]:
+        led.append(("A", f"{a}分前→{b}分前 {name}", s))
+    for name, mask in [(f"20%以上下がった かつ {b}分前で10倍未満", (m.r51 <= 0.8) & (m[b] < 10)),
+                       (f"20%以上下がった かつ {b}分前で10倍以上", (m.r51 <= 0.8) & (m[b] >= 10))]:
         s = stat(m[mask])
         L.append(f"- {name}: {fmt(s)}")
-        led.append(("A", f"5分前→1分前 {name}", s))
+        led.append(("A", f"{a}分前→{b}分前 {name}", s))
     # moto の仮説: 急落するのは「前人気は無かったが試走が良い／天気が合う」選手では？
-    early = m[30].fillna(m.get(15)).fillna(m.get(10)) if 30 in m else m[5]
+    early = m[30].fillna(m.get(15)).fillna(m.get(10)) if 30 in m else m[a]
     m["pre_pop"] = early.groupby(m.race_id).rank(method="min")
     rain_fit = (m.wet == 1) & (m.r8_wet_top2 >= 0.4)
     drop = m.r51 <= 0.8
@@ -99,8 +100,8 @@ def test_a(e):
                        ("前人気4番手以下 かつ 試走4位以下", (m.pre_pop >= 4) & (m.trial_rank > 3))]:
         s1, s0 = stat(m[drop & mask]), stat(m[~drop & mask])
         L.append(f"| {name} | {fmt(s1)} | {fmt(s0)} |")
-        led.append(("A2", f"急落 {name}", s1))
-    L += ["", "**参考: 1分前→確定オッズの動き**（買う時点では分からない。最後の1分にどれだけ票が動くかの目安）", ""]
+        led.append(("A2", f"急落 {name}" if (a, b) == (5, 1) else f"急落{a}→{b} {name}", s1))
+    L += ["", f"**参考: {b}分前→確定オッズの動き**（買う時点では分からない。最後の{b}分にどれだけ票が動くかの目安）", ""]
     for name, mask in [("20%以上下がった", m.r1f <= 0.8), ("ほぼ変わらず", (m.r1f > 0.95) & (m.r1f < 1.05)), ("20%以上上がった", m.r1f >= 1.2)]:
         L.append(f"- {name}: {fmt(stat(m[mask]))}")
     return L, led
@@ -192,7 +193,12 @@ def test_b(e):
 def run():
     e = load()
     today = dt.date.today().isoformat()
-    a, led_a = test_a(e)
+    a, led_a = [], []
+    for wa, wb, note in [(5, 1, "（締切1分前に見る）"), (8, 3, "（買うのに3分かかる前提。8分前は2026-12-05から記録）"),
+                         (10, 3, "（8分前が溜まるまでの代用）"), (5, 3, "（3分前に見て買う、短い間隔の版）")]:
+        la, ld = test_a(e, wa, wb)
+        a += [f"### A-{wa}→{wb} {note}", ""] + la + [""]
+        led_a += ld
     b, led_b = test_b(e)
     base = stat(e[e.win_odds.notna() & (e.win_odds > 0)])
     md = [f"# 仮説の検証 {today}", "", f"基準: 全選手を単勝で買った回収率 {fmt(base)}", "",

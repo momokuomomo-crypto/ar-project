@@ -1,4 +1,4 @@
-"""締切前オッズの記録。開催中にループし、各レースの締切 30/15/10/5/3/1 分前ごとに Odds を1回ずつ保存する。
+"""締切前オッズの記録。開催中にループし、各レースの締切 30/15/10/8/5/3/1 分前ごとに Odds を1回ずつ保存する。
 
 保存先: data/odds_live/YYYY/MM/YYYY-MM-DD_{placeCode}.jsonl.gz
 （1行 = 1スナップショット。gzip のメンバーを追記していくので、そのまま gzip として読める）
@@ -15,7 +15,7 @@ from .collect import JST, git_commit_push, held_days
 from .paths import DATA
 
 LIVE = DATA / "odds_live"
-WINDOWS = [30, 15, 10, 5, 3, 1]  # 締切の何分前に撮るか
+WINDOWS = [30, 15, 10, 8, 5, 3, 1]  # 締切の何分前に撮るか
 KEEP = ["statusCode", "rtwOddsList", "rfwOddsList", "rt3OddsList", "rf3OddsList", "widOddsList",
         "tnsOddsList", "fnsOddsList", "salesInfo"]
 
