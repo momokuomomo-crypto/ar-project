@@ -4,6 +4,7 @@
   python scripts/main.py report
   python scripts/main.py live --minutes 300 [--push]   # 締切前オッズの記録
   python scripts/main.py profiles   # 選手の身長・体重など
+  python scripts/main.py verify     # ネット由来の仮説の検証（data/verify/ に積み上げ）
 """
 import argparse
 import datetime as dt
@@ -17,7 +18,7 @@ from ar import collect, parse  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["collect", "parse", "report", "live", "check-live", "profiles"])
+    ap.add_argument("cmd", choices=["collect", "parse", "report", "live", "check-live", "profiles", "verify"])
     ap.add_argument("--from", dest="d_from")
     ap.add_argument("--to", dest="d_to")
     ap.add_argument("--budget-min", type=float)
@@ -41,6 +42,9 @@ def main():
         if live_odds.check(d):
             sys.exit("締切前オッズの記録漏れがあります（上の一覧）。後からは取り直せません。")
         print(f"{d} の締切前オッズは記録漏れなし")
+    elif a.cmd == "verify":
+        from ar import verify
+        verify.run()
     elif a.cmd == "profiles":
         from ar import profiles
         profiles.run()

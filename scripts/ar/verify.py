@@ -1,0 +1,193 @@
+"""ネットで集めた仮説の検証（回を重ねて積み上げる）。
+
+  A. 締切直前のオッズ急落: 締切5分前→1分前に単勝オッズが下がった選手の回収率（払戻は確定オッズ）
+  B. 場ごとの雨走路のクセ: 湿・斑走路で 軽ハン／地元／1周目先頭／追い上げ が場ごとにどう効くか
+
+実行するたびに data/verify/ に
+  YYYY-MM-DD.md   … その日の結果
+  ledger.csv      … 主要な条件の結果を1行ずつ追記（回ごとの推移を見る用）
+を書く。A は締切前オッズが溜まるほどサンプルが増える。
+"""
+import datetime as dt
+import glob
+import gzip
+import json
+
+import numpy as np
+import pandas as pd
+
+from .backtest import bootstrap_ci, load
+from .paths import DATA
+
+OUT = DATA / "verify"
+WET = {1: "湿", 5: "斑"}
+PLACES = {2: "川口", 3: "伊勢崎", 4: "浜松", 5: "飯塚", 6: "山陽"}
+
+
+def stat(sel):
+    n = len(sel)
+    if n == 0:
+        return dict(n=0, win=np.nan, roi=np.nan, lo=np.nan, hi=np.nan)
+    lo, hi = bootstrap_ci(sel)
+    return dict(n=n, win=round(sel.win.mean() * 100, 1),
+                roi=round((sel.win * sel.win_odds).sum() / n * 100, 1), lo=lo, hi=hi)
+
+
+def fmt(s):
+    if s["n"] == 0:
+        return "0件"
+    ci = "" if np.isnan(s["lo"]) else f"（90%幅 {s['lo']:.0f}〜{s['hi']:.0f}%）"
+    return f"{s['n']}件・勝率{s['win']}%・回収率{s['roi']}%{ci}"
+
+
+# ---------- A. 締切直前のオッズ ----------
+def live_win_odds():
+    rows = []
+    for f in sorted(glob.glob(str(DATA / "odds_live" / "*" / "*" / "*.jsonl.gz"))):
+        with gzip.open(f, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                tns = (r.get("odds") or {}).get("tnsOddsList") or {}
+                for car, o in tns.items():
+                    if o in (None, ""):
+                        continue
+                    rows.append((r["raceDate"], int(r["placeCode"]), int(r["raceNo"]), int(car), int(r["window"]), float(o)))
+    d = pd.DataFrame(rows, columns=["date", "place_code", "race_no", "car_no", "window", "odds"])
+    d = d[d.odds > 0].drop_duplicates(["date", "place_code", "race_no", "car_no", "window"], keep="last")
+    return d.pivot_table(index=["date", "place_code", "race_no", "car_no"], columns="window", values="odds").reset_index()
+
+
+def test_a(e):
+    lv = live_win_odds()
+    if lv.empty or 5 not in lv or 1 not in lv:
+        return ["締切前オッズがまだありません"], []
+    m = e.merge(lv, on=["date", "place_code", "race_no", "car_no"], how="inner")
+    m = m[m.win_odds.notna() & m[5].notna() & m[1].notna()].copy()
+    m["r51"] = m[1] / m[5]
+    m["r1f"] = m.win_odds / m[1]
+    races = m.race_id.nunique()
+    L = [f"対象: {m.date.min()}〜{m.date.max()}、{races}レース・{len(m)}人（締切5分前と1分前の両方が記録できたもの）", ""]
+    L.append(f"- 全員を単勝で買った場合: {fmt(stat(m))}")
+    L += ["", "**締切5分前→1分前の単勝オッズの動き**（買う時点で分かる）", ""]
+    groups = [("20%以上下がった", m.r51 <= 0.8), ("5〜20%下がった", (m.r51 > 0.8) & (m.r51 <= 0.95)),
+              ("ほぼ変わらず", (m.r51 > 0.95) & (m.r51 < 1.05)), ("5%以上上がった", m.r51 >= 1.05)]
+    led = []
+    for name, mask in groups:
+        s = stat(m[mask])
+        L.append(f"- {name}: {fmt(s)}")
+        led.append(("A", f"5分前→1分前 {name}", s))
+    for name, mask in [("20%以上下がった かつ 1分前で10倍未満", (m.r51 <= 0.8) & (m[1] < 10)),
+                       ("20%以上下がった かつ 1分前で10倍以上", (m.r51 <= 0.8) & (m[1] >= 10))]:
+        s = stat(m[mask])
+        L.append(f"- {name}: {fmt(s)}")
+        led.append(("A", f"5分前→1分前 {name}", s))
+    L += ["", "**参考: 1分前→確定オッズの動き**（買う時点では分からない。最後の1分にどれだけ票が動くかの目安）", ""]
+    for name, mask in [("20%以上下がった", m.r1f <= 0.8), ("ほぼ変わらず", (m.r1f > 0.95) & (m.r1f < 1.05)), ("20%以上上がった", m.r1f >= 1.2)]:
+        L.append(f"- {name}: {fmt(stat(m[mask]))}")
+    return L, led
+
+
+# ---------- B. 場ごとの雨走路 ----------
+def lap1_positions():
+    rows = []
+    for f in sorted(glob.glob(str(DATA / "raw" / "*" / "*" / "*.jsonl.gz"))):
+        with gzip.open(f, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                b = ((r.get("RaceResult") or {}).get("body")) or {}
+                laps = [x for x in (b.get("grandNoteList") or []) if x.get("rankList")]
+                if not laps:
+                    continue
+                first = min(laps, key=lambda x: x["lapNo"])
+                for x in first["rankList"]:
+                    try:
+                        rows.append((r["raceDate"], int(r["placeCode"]), int(r["raceNo"]), int(x["carNo"]), int(x["rank"])))
+                    except (TypeError, ValueError, KeyError):
+                        pass
+    return pd.DataFrame(rows, columns=["date", "place_code", "race_no", "car_no", "lap1"])
+
+
+def test_b(e):
+    races = pd.concat([pd.read_csv(f) for f in sorted(glob.glob(str(DATA / "csv" / "races_*.csv")))])
+    races = races[["date", "place_code", "race_no", "start_time"]]
+    e = e.merge(races, on=["date", "place_code", "race_no"], how="left").merge(lap1_positions(), on=["date", "place_code", "race_no", "car_no"], how="left")
+    e = e[e.track_code.isin([0, 1, 5]) & e.win_odds.notna() & (e.win_odds > 0)].copy()
+    e["cond"] = np.where(e.track_code == 0, "良", "湿・斑")
+    hmin = e.groupby("race_id").handicap.transform("min")
+    hmax = e.groupby("race_id").handicap.transform("max")
+    e["light"] = (e.handicap == hmin) & (hmin < hmax)
+    e["heavy"] = (e.handicap == hmax) & (hmin < hmax)
+    e["gain"] = e.lap1 - e.o
+    e["year"] = e.date.str[:4]
+    hh = pd.to_numeric(e.start_time.astype(str).str[:2], errors="coerce")
+    e["midnight"] = (e.place_code == 6) & (hh >= 20)
+    e["place_code"] = e.place_code.replace({12: 2})
+
+    led = []
+    L = [f"対象: {e.date.min()}〜{e.date.max()}、良 {e[e.cond=='良'].race_id.nunique()}レース・湿/斑 {e[e.cond!='良'].race_id.nunique()}レース", ""]
+    L += ["### B1. 最軽ハンデ（そのレースで一番前から出る組）を単勝で買う", ""]
+    L += ["| 場 | 良 | 湿・斑 |", "|---|---|---|"]
+    for pc, pn in PLACES.items():
+        cells = []
+        for c in ["良", "湿・斑"]:
+            s = stat(e[(e.place_code == pc) & (e.cond == c) & e.light])
+            cells.append(fmt(s))
+            led.append(("B1", f"{pn} {c} 最軽ハン", s))
+        L.append(f"| {pn} | {cells[0]} | {cells[1]} |")
+    L += ["", "### B2. 地元選手を単勝で買う", "", "| 場 | 良 | 湿・斑 |", "|---|---|---|"]
+    for pc, pn in PLACES.items():
+        cells = []
+        for c in ["良", "湿・斑"]:
+            s = stat(e[(e.place_code == pc) & (e.cond == c) & (e.is_home == 1)])
+            cells.append(fmt(s))
+            led.append(("B2", f"{pn} {c} 地元", s))
+        L.append(f"| {pn} | {cells[0]} | {cells[1]} |")
+    L += ["", "### B3. 前残りか追い込みか（レース後に分かる指標。場のクセの確認用）", "",
+          "1周目先頭の勝率＝前残りの強さ。最重ハンデ組の平均追い上げ（1周目の順位−着順）＝追い込みの効き。", "",
+          "| 場 | 1周目先頭の勝率 良 | 同 湿・斑 | 最重ハン平均追い上げ 良 | 同 湿・斑 |", "|---|---|---|---|---|"]
+    rows_b3 = [(pn, e.place_code == pc) for pc, pn in PLACES.items()] + [("山陽ミッドナイト", e.midnight)]
+    for pn, pm in rows_b3:
+        cells = []
+        for c in ["良", "湿・斑"]:
+            x = e[pm & (e.cond == c) & (e.lap1 == 1)]
+            cells.append(f"{x.win.mean()*100:.0f}%（{len(x)}）" if len(x) else "-")
+        for c in ["良", "湿・斑"]:
+            x = e[pm & (e.cond == c) & e.heavy & e.gain.notna()]
+            cells.append(f"{x.gain.mean():+.2f}人（{len(x)}）" if len(x) else "-")
+        L.append(f"| {pn} | " + " | ".join(cells) + " |")
+    L += ["", "### B4. 年ごとの安定性（湿・斑での回収率。年によって逆転するなら偶然の可能性が高い）", "",
+          "| 条件 | " + " | ".join(sorted(e.year.unique())) + " |", "|---|" + "---|" * e.year.nunique()]
+    for pc, pn in PLACES.items():
+        for lab, mk in [("最軽ハン", e.light), ("地元", e.is_home == 1)]:
+            cells = []
+            for y in sorted(e.year.unique()):
+                s = stat(e[(e.place_code == pc) & (e.cond == "湿・斑") & mk & (e.year == y)])
+                cells.append(f"{s['roi']}%（{s['n']}）" if s["n"] else "-")
+            L.append(f"| {pn} {lab} | " + " | ".join(cells) + " |")
+    return L, led
+
+
+def run():
+    e = load()
+    today = dt.date.today().isoformat()
+    a, led_a = test_a(e)
+    b, led_b = test_b(e)
+    base = stat(e[e.win_odds.notna() & (e.win_odds > 0)])
+    md = [f"# 仮説の検証 {today}", "", f"基準: 全選手を単勝で買った回収率 {fmt(base)}", "",
+          "## A. 締切直前のオッズ急落", ""] + a + ["", "## B. 場ごとの雨走路のクセ", ""] + b
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"{today}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    rows = [dict(run_date=today, test=t, condition=c, **s) for t, c, s in led_a + led_b]
+    path = OUT / "ledger.csv"
+    df = pd.DataFrame(rows)
+    if path.exists():
+        old = pd.read_csv(path)
+        df = pd.concat([old[old.run_date != today], df])
+    df.to_csv(path, index=False)
+    print("\n".join(md))

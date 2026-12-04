@@ -34,6 +34,7 @@ jobs:
           python scripts/main.py parse
           python scripts/main.py profiles || echo "プロフィール取得に失敗（次回やり直し）"
           python scripts/main.py report
+          python scripts/main.py verify > /dev/null || echo "仮説の検証に失敗（次回やり直し）"
           cd ardata
           git add data
           git diff --cached --quiet || git commit -m "data: CSV・集計を更新"
