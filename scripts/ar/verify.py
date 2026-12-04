@@ -60,12 +60,28 @@ def live_win_odds():
     return d.pivot_table(index=["date", "place_code", "race_no", "car_no"], columns="window", values="odds").reset_index()
 
 
+def place_refunds():
+    """複勝の払戻（100円あたり）。8車立ては3着まで、7車以下は2着まで"""
+    p = pd.concat([pd.read_csv(f) for f in sorted(glob.glob(str(DATA / "csv" / "payouts_*.csv")))])
+    f = p[p.bet_name == "複勝"].copy()
+    f["car_no"] = pd.to_numeric(f.combo, errors="coerce")
+    return f.groupby(["date", "place_code", "race_no", "car_no"]).refund.max().rename("fuku").reset_index()
+
+
+def fuku_fmt(sel):
+    if len(sel) == 0:
+        return "0件"
+    return f"{len(sel)}件・的中{int((sel.fuku > 0).sum())}・複勝回収率{sel.fuku.mean():.1f}%"
+
+
 def test_a(e, a=5, b=1):
     """締切 a 分前 → b 分前 の単勝オッズの動き別の回収率。b は実際に買える時刻に合わせる（買うのに約3分かかる）"""
     lv = live_win_odds()
     if lv.empty or a not in lv or b not in lv:
         return [f"締切{a}分前と{b}分前の両方の記録がまだありません"], []
     m = e.merge(lv, on=["date", "place_code", "race_no", "car_no"], how="inner")
+    m = m.merge(place_refunds(), on=["date", "place_code", "race_no", "car_no"], how="left")
+    m["fuku"] = m.fuku.fillna(0)
     m = m[m.win_odds.notna() & m[a].notna() & m[b].notna()].copy()
     m["r51"] = m[b] / m[a]
     m["r1f"] = m.win_odds / m[b]
@@ -90,6 +106,14 @@ def test_a(e, a=5, b=1):
     m["pre_pop"] = early.groupby(m.race_id).rank(method="min")
     rain_fit = (m.wet == 1) & (m.r8_wet_top2 >= 0.4)
     drop = m.r51 <= 0.8
+    L += ["", "**同じ選手を複勝で買った場合**", ""]
+    for name, mask in [("全員", m.r51 > 0), ("20%以上下がった", m.r51 <= 0.8),
+                       (f"20%以上下がった かつ {b}分前で10倍未満", (m.r51 <= 0.8) & (m[b] < 10)),
+                       (f"20%以上下がった かつ {b}分前で10倍以上", (m.r51 <= 0.8) & (m[b] >= 10))]:
+        x = m[mask]
+        L.append(f"- {name}: {fuku_fmt(x)}")
+        if len(x):
+            led.append(("A3", f"複勝 {a}分前→{b}分前 {name}", dict(n=len(x), win=round((x.fuku > 0).mean() * 100, 1), roi=round(x.fuku.mean(), 1), lo=np.nan, hi=np.nan)))
     L += ["", "**急落の中身（moto の仮説: 前人気は無いが試走が良い・天気が合う選手を拾っている？）**", "",
           "| 条件 | 20%以上下がった選手 | 参考: 下がらなかった選手 |", "|---|---|---|"]
     for name, mask in [("試走1〜3位", m.trial_rank <= 3), ("試走4位以下", m.trial_rank > 3),
