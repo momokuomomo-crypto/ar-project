@@ -2,6 +2,8 @@
 
   A. 締切直前のオッズ急落: 締切5分前→1分前（実際に買える 8分前→3分前、代用の10分前→3分前も）に単勝オッズが下がった選手の回収率（払戻は確定オッズ）
   B. 場ごとの雨走路のクセ: 湿・斑走路で 軽ハン／地元／1周目先頭／追い上げ が場ごとにどう効くか
+  C. 2番人気×最軽ハンの複勝（2026-12-06 の回収率の検証で残った候補）: 確定オッズの人気では 2024〜2026 で約102〜104%。
+     締切3分前の人気で選んでも同じかを、締切前オッズが溜まるほど確かめる
 
 実行するたびに data/verify/ に
   YYYY-MM-DD.md   … その日の結果
@@ -214,6 +216,35 @@ def test_b(e):
     return L, led
 
 
+# ---------- C. 2番人気×最軽ハンの複勝 ----------
+def test_c(e):
+    e = e[e.win_odds.notna() & (e.win_odds > 0)].merge(place_refunds(), on=["date", "place_code", "race_no", "car_no"], how="left")
+    e["fuku"] = e.fuku.fillna(0)
+    e["light"] = e.handicap == e.groupby("race_id").handicap.transform("min")
+    e["year"] = e.date.str[:4]
+    led = []
+    L = ["2番人気で、そのレースで一番前（最軽ハンデ）から出る選手の複勝を100円ずつ買った場合。", "",
+         "**確定オッズの人気で選んだ場合**（買う時点の人気とはずれる）", "", "| 年 | 件数 | 的中率 | 複勝回収率 |", "|---|---|---|---|"]
+    fin = e[e.light & (e.pop_rank == 2)]
+    for y, x in fin.groupby("year"):
+        L.append(f"| {y} | {len(x)} | {(x.fuku > 0).mean()*100:.0f}% | {x.fuku.mean():.1f}% |")
+    lv = live_win_odds()
+    L += ["", "**締切前オッズの人気で選んだ場合**（実際に買える形。記録がある日だけ）", ""]
+    for w in (8, 5, 3, 1):
+        if w not in lv:
+            continue
+        x = lv[["date", "place_code", "race_no", "car_no", w]].dropna()
+        x = x[x[w] > 0].copy()
+        x["lr"] = x.groupby(["date", "place_code", "race_no"])[w].rank(method="min")
+        m = x.merge(e, on=["date", "place_code", "race_no", "car_no"])
+        sel = m[m.light & (m.lr == 2)]
+        same = int((sel.pop_rank == 2).sum())
+        L.append(f"- 締切{w}分前の2番人気: {fuku_fmt(sel)}（確定でも2番人気だったのは{same}件）")
+        if len(sel):
+            led.append(("C", f"2番人気×最軽ハン 複勝 {w}分前の人気", dict(n=len(sel), win=round((sel.fuku > 0).mean() * 100, 1), roi=round(sel.fuku.mean(), 1), lo=np.nan, hi=np.nan)))
+    return L, led
+
+
 def run():
     e = load()
     today = dt.date.today().isoformat()
@@ -224,9 +255,11 @@ def run():
         a += [f"### A-{wa}→{wb} {note}", ""] + la + [""]
         led_a += ld
     b, led_b = test_b(e)
+    c, led_c = test_c(e)
+    led_b = led_b + led_c
     base = stat(e[e.win_odds.notna() & (e.win_odds > 0)])
     md = [f"# 仮説の検証 {today}", "", f"基準: 全選手を単勝で買った回収率 {fmt(base)}", "",
-          "## A. 締切直前のオッズ急落", ""] + a + ["", "## B. 場ごとの雨走路のクセ", ""] + b
+          "## A. 締切直前のオッズ急落", ""] + a + ["", "## B. 場ごとの雨走路のクセ", ""] + b + ["", "## C. 2番人気×最軽ハンの複勝", ""] + c
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{today}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     rows = [dict(run_date=today, test=t, condition=c, **s) for t, c, s in led_a + led_b]
