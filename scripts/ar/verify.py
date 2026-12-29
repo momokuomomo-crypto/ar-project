@@ -228,6 +228,12 @@ def test_c(e):
     fin = e[e.light & (e.pop_rank == 2)]
     for y, x in fin.groupby("year"):
         L.append(f"| {y} | {len(x)} | {(x.fuku > 0).mean()*100:.0f}% | {x.fuku.mean():.1f}% |")
+    # 2026-12-28 の探索で3年とも100%超だった2つ。40条件から選んだ未確認の仮説として分けて追う
+    L += ["", "**分割（未確認の仮説。確定オッズ2023-12〜2026-12の探索で3年とも100%超: 飯塚・地元選手）**", "",
+          "| 条件 | 年 | 件数 | 的中率 | 複勝回収率 |", "|---|---|---|---|---|"]
+    for nm, mk in [("飯塚", fin.place_code == 5), ("地元選手", fin.is_home == 1)]:
+        for y, x in fin[mk].groupby("year"):
+            L.append(f"| {nm} | {y} | {len(x)} | {(x.fuku > 0).mean()*100:.0f}% | {x.fuku.mean():.1f}% |")
     lv = live_win_odds()
     L += ["", "**締切前オッズの人気で選んだ場合**（実際に買える形。記録がある日だけ）", ""]
     for w in (8, 5, 3, 1):
@@ -242,6 +248,11 @@ def test_c(e):
         L.append(f"- 締切{w}分前の2番人気: {fuku_fmt(sel)}（確定でも2番人気だったのは{same}件）")
         if len(sel):
             led.append(("C", f"2番人気×最軽ハン 複勝 {w}分前の人気", dict(n=len(sel), win=round((sel.fuku > 0).mean() * 100, 1), roi=round(sel.fuku.mean(), 1), lo=np.nan, hi=np.nan)))
+        for nm, mk in [("飯塚", sel.place_code == 5), ("地元選手", sel.is_home == 1)]:
+            x = sel[mk]
+            L.append(f"  - うち{nm}: {fuku_fmt(x)}")
+            if len(x):
+                led.append(("C", f"2番人気×最軽ハン 複勝 {w}分前の人気 {nm}", dict(n=len(x), win=round((x.fuku > 0).mean() * 100, 1), roi=round(x.fuku.mean(), 1), lo=np.nan, hi=np.nan)))
     return L, led
 
 
